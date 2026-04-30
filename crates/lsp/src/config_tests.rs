@@ -216,3 +216,124 @@ fn test_path_to_lsp_uri_rejects_relative_path() {
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("must be absolute"));
 }
+
+mod json_language_detection {
+    //! Regression tests for #9556 — JSON language support via the VS Code
+    //! JSON language server.
+
+    use super::*;
+    use crate::config::LanguageId;
+    use crate::supported_servers::LSPServerType;
+
+    #[test]
+    fn classifies_plain_json_files() {
+        assert_eq!(
+            LanguageId::from_path(&PathBuf::from("package.json")),
+            Some(LanguageId::Json)
+        );
+        assert_eq!(
+            LanguageId::from_path(&PathBuf::from("nested/dir/data.json")),
+            Some(LanguageId::Json)
+        );
+    }
+
+    #[test]
+    fn classifies_jsonc_files_distinctly() {
+        // .jsonc is JSON-with-comments; the VS Code JSON server distinguishes
+        // `json` from `jsonc` and only allows comments under `jsonc`. We must
+        // route .jsonc through its own LanguageId so the right languageId is
+        // sent in `didOpen`.
+        assert_eq!(
+            LanguageId::from_path(&PathBuf::from("docs/example.jsonc")),
+            Some(LanguageId::Jsonc)
+        );
+    }
+
+    #[test]
+    fn known_dotjson_jsonc_filenames_route_to_jsonc() {
+        // Several well-known config files use `.json` by convention but
+        // contain JSON-with-comments. Sending `json` would surface valid
+        // `// …` lines as syntax errors.
+        for name in [
+            "tsconfig.json",
+            "jsconfig.json",
+            "tsconfig.build.json",
+            "jsconfig.app.json",
+            ".vscode/settings.json",
+            ".vscode/launch.json",
+            ".vscode/keybindings.json",
+            ".vscode/tasks.json",
+            ".vscode/extensions.json",
+            ".devcontainer/devcontainer.json",
+        ] {
+            assert_eq!(
+                LanguageId::from_path(&PathBuf::from(name)),
+                Some(LanguageId::Jsonc),
+                "{name} should be classified as JSONC",
+            );
+        }
+    }
+
+    #[test]
+    fn unrelated_dotjson_stays_strict_json() {
+        // package.json, manifest.json, etc. are strict JSON.
+        for name in [
+            "package.json",
+            "package-lock.json",
+            "manifest.json",
+            "data.json",
+        ] {
+            assert_eq!(
+                LanguageId::from_path(&PathBuf::from(name)),
+                Some(LanguageId::Json),
+                "{name} should remain strict JSON",
+            );
+        }
+    }
+
+    #[test]
+    fn both_json_and_jsonc_route_to_vscode_json_language_server() {
+        assert_eq!(
+            LanguageId::Json.server_type(),
+            LSPServerType::VsCodeJsonLanguageServer
+        );
+        assert_eq!(
+            LanguageId::Jsonc.server_type(),
+            LSPServerType::VsCodeJsonLanguageServer
+        );
+    }
+
+    #[test]
+    fn vscode_json_language_server_advertises_both_languages() {
+        assert_eq!(
+            LSPServerType::VsCodeJsonLanguageServer.languages(),
+            vec![LanguageId::Json, LanguageId::Jsonc]
+        );
+    }
+
+    #[test]
+    fn vscode_json_language_server_uses_npm_binary_name() {
+        assert_eq!(
+            LSPServerType::VsCodeJsonLanguageServer.binary_name(),
+            "vscode-json-languageserver"
+        );
+    }
+
+    #[test]
+    fn vscode_json_language_server_appears_in_all() {
+        let all: Vec<LSPServerType> = LSPServerType::all().collect();
+        assert!(
+            all.contains(&LSPServerType::VsCodeJsonLanguageServer),
+            "LSPServerType::all() must yield VsCodeJsonLanguageServer; got {all:?}",
+        );
+    }
+
+    #[test]
+    fn json_and_jsonc_emit_distinct_lsp_language_identifiers() {
+        // The LSP spec defines `json` and `jsonc` as separate document
+        // languageIds; only `jsonc` accepts comments. Make sure we don't
+        // collapse them into the same identifier when sending `didOpen`.
+        assert_eq!(LanguageId::Json.lsp_language_identifier(), "json");
+        assert_eq!(LanguageId::Jsonc.lsp_language_identifier(), "jsonc");
+    }
+}
