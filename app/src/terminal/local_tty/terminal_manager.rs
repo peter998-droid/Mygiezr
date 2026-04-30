@@ -113,6 +113,7 @@ use super::recorder;
 use super::shell::ShellStarter;
 use super::{event_loop::EventLoop, shell::ShellStarterSource};
 
+use crate::server::server_api::ServerApiProvider;
 #[cfg(unix)]
 use {
     super::terminal_attributes::TerminalAttributesPoller,
@@ -1483,6 +1484,43 @@ impl TerminalManager {
                 // Stream historical agent conversations so viewers have conversation and task context.
                 if FeatureFlag::AgentSharedSessions.is_enabled() {
                     Self::stream_historical_agent_conversations(&terminal_view, &model, ctx);
+                }
+
+                if FeatureFlag::LinkSharedSessionToLocalOzRun.is_enabled() {
+                    let terminal_view_id = terminal_view.id();
+                    let session_id_for_link = *session_id;
+
+                    let history = BlocklistAIHistoryModel::handle(ctx);
+                    let task_id = history
+                        .as_ref(ctx)
+                        .active_conversation(terminal_view_id)
+                        .and_then(|c| c.task_id());
+
+                    if let Some(task_id) = task_id {
+                        let ai_client = ServerApiProvider::as_ref(ctx).get_ai_client();
+                        terminal_view.update(ctx, |_view, ctx| {
+                            ctx.spawn(
+                                async move {
+                                    ai_client
+                                        .update_agent_task(
+                                            task_id,
+                                            None,
+                                            Some(session_id_for_link),
+                                            None,
+                                            None,
+                                        )
+                                        .await
+                                },
+                                move |_view, result, _ctx| {
+                                    if let Err(e) = result {
+                                        log::warn!(
+                                            "Failed to link shared session {session_id_for_link} to Oz task {task_id}: {e}"
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                    }
                 }
             }
             NetworkEvent::FailedToCreateSharedSession {
