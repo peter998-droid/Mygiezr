@@ -65,6 +65,20 @@ To build and run Warp from source:
 ./script/presubmit   # fmt, clippy, and tests
 ```
 
+#### What `./script/bootstrap` does
+
+`./script/bootstrap` installs the development dependencies needed to
+build, run, and test Warp on your platform. It dispatches to a
+platform-specific script — `script/macos/bootstrap`,
+`script/linux/bootstrap`, or `script/windows/bootstrap.ps1` — which
+remains the single source of truth for exactly what gets installed.
+
+Several steps require `sudo` (e.g. `xcode-select` on macOS,
+`apt-get install` on Linux). Each privileged command is echoed and
+asks for confirmation before running, so you always see what you're
+agreeing to. Pass `-y` / `--yes` or set `WARP_BOOTSTRAP_YES=1` to
+auto-confirm in unattended environments such as CI.
+
 See [WARP.md](WARP.md) for the full engineering guide, including coding style, testing, and platform-specific notes.
 
 ## Joining the Team

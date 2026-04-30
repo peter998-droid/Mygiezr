@@ -1,7 +1,19 @@
 #!/usr/bin/env bash
 
-OS_TYPE="$(uname -s)"
+set -e
 
+# Bootstrap dispatches to the platform-specific install scripts. Each step
+# that needs root sources `script/warp_sudo` and asks for confirmation
+# before running. Pass -y / --yes (or set WARP_BOOTSTRAP_YES=1) to skip
+# the prompts in unattended environments.
+
+for arg in "$@"; do
+  case "$arg" in
+    -y|--yes) export WARP_BOOTSTRAP_YES=1 ;;
+  esac
+done
+
+OS_TYPE="$(uname -s)"
 if [[ "$OS_TYPE" = "Darwin" ]]; then
   ./script/macos/bootstrap "$@"
 elif [[ "$OS_TYPE" = "Linux" ]]; then
