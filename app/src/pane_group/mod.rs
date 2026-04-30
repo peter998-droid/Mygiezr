@@ -59,7 +59,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{mpsc::SyncSender, Arc};
 
@@ -115,7 +115,7 @@ use crate::code::view::CodeView;
 use crate::drive::items::WarpDriveItemId;
 use crate::drive::{CloudObjectTypeAndId, OpenWarpDriveObjectArgs};
 use crate::features::FeatureFlag;
-use crate::launch_configs::launch_config::{self, PaneMode, PaneTemplateType};
+use crate::launch_configs::launch_config::{self, CommandTemplate, PaneMode, PaneTemplateType};
 use crate::persistence::ModelEvent;
 use crate::report_if_error;
 use crate::resource_center::{
@@ -1220,6 +1220,18 @@ impl PaneGroup {
         }
     }
 
+    fn pending_command_for_template_commands(cwd: &Path, commands: &[CommandTemplate]) -> String {
+        let command = commands.iter().map(|cmd| &cmd.exec).join(" && ");
+
+        if cwd.as_os_str().is_empty() {
+            return command;
+        }
+
+        let cwd = cwd.display().to_string();
+        let cwd = shell_words::quote(&cwd);
+        format!("cd {cwd} && {command}")
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pane_tree_from_template(
         root: PaneTemplateType,
@@ -1294,7 +1306,7 @@ impl PaneGroup {
                     PaneMode::Terminal | PaneMode::Agent => PaneGroup::create_session(
                         // Use cwd from the template iff such path exists, otherwise None
                         // TODO(CORE-3187): On Windows, support WSL directory restoration.
-                        Some(cwd).filter(|p| p.exists()),
+                        Some(cwd.clone()).filter(|p| p.exists()),
                         HashMap::new(),
                         IsSharedSessionCreator::No,
                         resources,
@@ -1311,7 +1323,7 @@ impl PaneGroup {
 
                 // Runs saved commands on start (terminal and agent modes only).
                 if !commands.is_empty() && !matches!(pane_mode, PaneMode::Cloud) {
-                    let exec = commands.iter().map(|cmd| &cmd.exec).join(" && ");
+                    let exec = Self::pending_command_for_template_commands(&cwd, &commands);
                     view.update(ctx, |terminal, ctx| {
                         terminal.set_pending_command(exec.as_str(), ctx);
                     });

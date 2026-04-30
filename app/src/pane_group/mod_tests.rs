@@ -64,6 +64,7 @@ use crate::{
 use repo_metadata::RepoMetadataModel;
 use repo_metadata::{repositories::DetectedRepositories, watcher::DirectoryWatcher};
 use std::collections::HashMap;
+use std::path::Path;
 use watcher::HomeDirectoryWatcher;
 
 use super::*;
@@ -79,6 +80,21 @@ use warpui::{
     platform::{WindowBounds, WindowStyle},
     App, ModelHandle,
 };
+
+#[test]
+fn test_tab_config_pending_command_changes_to_template_cwd_first() {
+    let commands = vec![CommandTemplate {
+        exec: "pwd".to_string(),
+    }];
+
+    assert_eq!(
+        PaneGroup::pending_command_for_template_commands(
+            Path::new("/Users/me/projects/website"),
+            &commands
+        ),
+        "cd /Users/me/projects/website && pwd"
+    );
+}
 
 fn initialize_app(app: &mut App) {
     initialize_settings_for_tests(app);
