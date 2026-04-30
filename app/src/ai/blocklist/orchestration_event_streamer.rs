@@ -8,6 +8,7 @@ use crate::ai::agent_events::{
     run_agent_event_driver, AgentEventConsumer, AgentEventConsumerControlFlow,
     AgentEventDriverConfig, MessageHydrator, ServerApiAgentEventSource,
 };
+use crate::ai::ambient_agents::AmbientAgentTaskId;
 use crate::server::server_api::ai::{AIClient, AgentRunEvent};
 use crate::server::server_api::{ServerApi, ServerApiProvider};
 use anyhow::anyhow;
@@ -103,6 +104,12 @@ pub enum OrchestrationEventStreamerEvent {
 }
 
 impl OrchestrationEventStreamer {
+    fn message_hydrator_for_run_id(&self, run_id: &str) -> MessageHydrator {
+        match run_id.parse::<AmbientAgentTaskId>() {
+            Ok(task_id) => MessageHydrator::for_task(self.server_api.clone(), task_id),
+            Err(_) => MessageHydrator::new(self.ai_client.clone()),
+        }
+    }
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
         let provider = ServerApiProvider::as_ref(ctx);
         let ai_client = provider.get_ai_client();
@@ -559,7 +566,8 @@ impl OrchestrationEventStreamer {
             }
         }
 
-        let hydrator = MessageHydrator::new(self.ai_client.clone());
+        let hydrator =
+            self.message_hydrator_for_run_id(conversation.run_id().as_deref().unwrap_or_default());
         ctx.spawn(
             async move {
                 hydrator
@@ -648,7 +656,7 @@ impl OrchestrationEventStreamer {
             return;
         }
 
-        let pending = build_pending_events(messages, lifecycle_events);
+        let pending = build_pending_events(&events, messages, lifecycle_events);
         OrchestrationEventService::handle(ctx).update(ctx, |svc, ctx| {
             svc.enqueue_event_batch(conversation_id, pending, ctx);
         });
@@ -687,7 +695,6 @@ impl OrchestrationEventStreamer {
             .unwrap_or(0);
 
         let server_api = self.server_api.clone();
-        let ai_client = self.ai_client.clone();
 
         let self_run_id = BlocklistAIHistoryModel::as_ref(ctx)
             .conversation(&conversation_id)
@@ -714,7 +721,7 @@ impl OrchestrationEventStreamer {
 
         let config = AgentEventDriverConfig::retry_forever(watched.clone(), cursor);
         let source = ServerApiAgentEventSource::new(server_api);
-        let hydrator = MessageHydrator::new(ai_client);
+        let hydrator = self.message_hydrator_for_run_id(&self_run_id);
 
         ctx.spawn(
             async move {
@@ -905,20 +912,32 @@ fn convert_lifecycle_events(
 }
 
 fn build_pending_events(
+    events: &[AgentRunEvent],
     messages: Vec<ReceivedMessageInput>,
     lifecycle_events: Vec<api::AgentEvent>,
 ) -> Vec<PendingEvent> {
     let mut pending = Vec::with_capacity(messages.len() + lifecycle_events.len());
     for msg in &messages {
+        let metadata = events
+            .iter()
+            .find(|event| {
+                event.event_type == "new_message"
+                    && event.ref_id.as_deref() == Some(msg.message_id.as_str())
+            })
+            .map(|event| (event.sequence, event.occurred_at.clone()));
+        let (sequence, occurred_at) =
+            metadata.unwrap_or_else(|| (0, chrono::Utc::now().to_rfc3339()));
         pending.push(PendingEvent {
             event_id: msg.message_id.clone(),
             source_agent_id: msg.sender_agent_id.clone(),
             attempt_count: 0,
             detail: PendingEventDetail::Message {
+                sequence,
                 message_id: msg.message_id.clone(),
                 addresses: msg.addresses.clone(),
                 subject: msg.subject.clone(),
                 message_body: msg.message_body.clone(),
+                occurred_at,
             },
         });
     }

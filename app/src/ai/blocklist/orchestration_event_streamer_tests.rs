@@ -142,6 +142,7 @@ fn ai_conversation_new_restored_preserves_last_event_sequence() {
         parent_agent_id: None,
         agent_name: None,
         parent_conversation_id: None,
+        is_remote_child: false,
         run_id: None,
         autoexecute_override: None,
         last_event_sequence: Some(42),
@@ -190,6 +191,93 @@ fn make_ambient_task_with_event_seq(
     }
 }
 
+#[test]
+fn restored_conversations_skip_v2_streaming_when_orchestration_v2_disabled() {
+    use crate::ai::agent::conversation::AIConversation;
+    use crate::server::server_api::ai::MockAIClient;
+    use crate::server::server_api::ServerApiProvider;
+    use std::sync::Arc;
+    use warpui::App;
+
+    App::test((), |mut app| async move {
+        let _v2_guard = FeatureFlag::OrchestrationV2.override_enabled(false);
+
+        let history_model = app.add_singleton_model(|_| BlocklistAIHistoryModel::new(vec![], &[]));
+
+        let mut conversation = AIConversation::new(false);
+        conversation.set_run_id("550e8400-e29b-41d4-a716-446655440500".to_string());
+        let conversation_id = conversation.id();
+        let terminal_view_id = warpui::EntityId::new();
+        history_model.update(&mut app, |model, ctx| {
+            model.restore_conversations(terminal_view_id, vec![conversation], ctx);
+        });
+
+        let mock = MockAIClient::new();
+        let ai_client: Arc<dyn AIClient> = Arc::new(mock);
+        let server_api = ServerApiProvider::new_for_test().get();
+
+        let streamer = app.add_singleton_model(|ctx| {
+            OrchestrationEventStreamer::new_with_clients_for_test(ai_client, server_api, ctx)
+        });
+
+        streamer.update(&mut app, |me, ctx| {
+            me.on_restored_conversations(vec![conversation_id], ctx);
+        });
+
+        streamer.read(&app, |me, _| {
+            assert!(
+                !me.event_cursor.contains_key(&conversation_id),
+                "V2-disabled restore must not initialize event cursors"
+            );
+            assert!(
+                !me.watched_run_ids.contains_key(&conversation_id),
+                "V2-disabled restore must not register watched run ids"
+            );
+            assert!(
+                me.sse_connections.is_empty(),
+                "V2-disabled restore must not open SSE connections"
+            );
+        });
+    });
+}
+
+#[test]
+fn build_pending_events_preserves_message_sequence_and_timestamp() {
+    let occurred_at = "2026-01-02T03:04:05Z";
+    let pending = build_pending_events(
+        &[AgentRunEvent {
+            event_type: "new_message".to_string(),
+            run_id: "sender-run".to_string(),
+            ref_id: Some("message-123".to_string()),
+            execution_id: None,
+            occurred_at: occurred_at.to_string(),
+            sequence: 77,
+        }],
+        vec![ReceivedMessageInput {
+            message_id: "message-123".to_string(),
+            sender_agent_id: "sender-agent".to_string(),
+            addresses: vec!["recipient-agent".to_string()],
+            subject: "subject".to_string(),
+            message_body: "body".to_string(),
+        }],
+        vec![],
+    );
+
+    assert_eq!(pending.len(), 1);
+    let detail = &pending[0].detail;
+    let PendingEventDetail::Message {
+        sequence,
+        message_id,
+        occurred_at: event_occurred_at,
+        ..
+    } = detail
+    else {
+        panic!("expected pending message event");
+    };
+    assert_eq!(*sequence, 77);
+    assert_eq!(message_id, "message-123");
+    assert_eq!(event_occurred_at, occurred_at);
+}
 #[test]
 fn finish_restore_fetch_uses_server_cursor_when_sqlite_is_absent() {
     use crate::ai::agent::conversation::AIConversation;
